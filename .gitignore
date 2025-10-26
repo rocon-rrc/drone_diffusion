@@ -1,0 +1,17 @@
+# Ignore dataset and output files
+*.csv
+*.zip
+*.pt
+*.pth
+*.tar
+*.mp4
+*.npy
+
+# Ignore Python cache and virtual envs
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env/
+.venv/
+
