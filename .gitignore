@@ -6,6 +6,7 @@
 *.tar
 *.mp4
 *.npy
+*.pkl
 
 # Ignore Python cache and virtual envs
 __pycache__/
