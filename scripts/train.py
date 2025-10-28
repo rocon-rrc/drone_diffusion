@@ -58,7 +58,7 @@ def main() -> None:
 
     # --- PyTorch specific setup ---
     # 1. Set device (GPU or CPU)
-    device = torch.device("cpu") #torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
     # 2. Set random seed for reproducibility
@@ -78,7 +78,7 @@ def main() -> None:
         dataset=ds,
         batch_size=config.batch_size,
         shuffle=True,
-        num_workers=0,  # Recommended for performance
+        num_workers=4,  # Recommended for performance
         pin_memory=True, # Recommended for performance
         collate_fn=collate_fn
     )

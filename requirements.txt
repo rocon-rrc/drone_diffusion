@@ -1,4 +1,0 @@
-numpy
-einops
-pyyaml
-tqdm

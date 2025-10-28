@@ -2,10 +2,10 @@
 dataset_path: "dataset"
 horizon: 16
 max_path_length: 20000
-batch_size: 128
+batch_size: 256
 
 # Model Configuration
-dim: 16
+dim: 64
 attention: false
 dim_mults: [1, 2, 4, 8]
 

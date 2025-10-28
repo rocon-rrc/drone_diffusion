@@ -2,25 +2,11 @@ import os
 import pickle
 import numpy as np
 
-def quaternion_to_euler(x, y, z, w):
-    """
-    Convert a quaternion into euler angles (roll, pitch, yaw) in radians.
-    """
-    t0 = +2.0 * (w * x + y * z)
-    t1 = +1.0 - 2.0 * (x * x + y * y)
-    roll_x = np.arctan2(t0, t1)
-
-    t2 = +2.0 * (w * y - z * x)
-    t2 = np.clip(t2, -1.0, 1.0)
-    pitch_y = np.arcsin(t2)
-
-    t3 = +2.0 * (w * z + x * y)
-    t4 = +1.0 - 2.0 * (y * y + z * z)
-    yaw_z = np.arctan2(t3, t4)
-
-    return roll_x, pitch_y, yaw_z
-
 def get_file_names(directory):
+    """
+    directory: path to the directory containing csv files
+    Returns a list of file names in the directory that end with '.csv'.
+    """
     file_names = []
     for root, _, files in os.walk(directory):
         for file in files:
@@ -32,98 +18,97 @@ def read_csv_file(M, file_name):
     """
         M: nominal mass of the quadrotor
         file_name: path to the csv file
-    """
-    # The Inertia Matrix of your drone (in kg*m^2).
-    Inertia_Matrix = np.array([
-        [0.029125, 0, 0],    # Ixx, Ixy, Ixz
-        [0, 0.029125, 0],    # Iyx, Iyy, Iyz
-        [0, 0, 0.055225]     # Izx, Izy, Izz
-    ])
 
+        Extracts the states and control inputs from the csv file,
+        calculates the uncertainty \mathcal{H} (Eq. 3 in the paper),
+        and returns the states, actions (uncertainty), and terminal flags.
+    """
     try:
-        data = np.genfromtxt(file_name, delimiter=',', skip_header=1, dtype=float)
+        # Use genfromtxt for robust CSV loading, skipping the header row.
+        # Assumes your columns A, B, C... start at index 0, 1, 2...
+        data = np.genfromtxt(file_name, delimiter=',', skip_header=1)
     except Exception as e:
         print(f"Error reading {file_name}: {e}")
         return None, None, None
 
     try:
-        # --- Time and State Extraction ---
-        t = data[:, 1]
-        t = t - t[0]
-
-        x_curr, y_curr, z_curr = data[:, 2], data[:, 3], data[:, 4]
-        x_dot_curr, y_dot_curr, z_dot_curr = data[:, 5], data[:, 6], data[:, 7]
-        x_ddot_curr, y_ddot_curr, z_ddot_curr = data[:, 8], data[:, 9], data[:, 10]
-
-        q_x, q_y, q_z, q_w = data[:, 17], data[:, 18], data[:, 19], data[:, 20]
-        roll_curr, pitch_curr, yaw_curr = quaternion_to_euler(q_x, q_y, q_z, q_w)
+        # --- Data Mapping (based on your new 22-column format) ---
         
-        # --- Commanded Torque Calculation (NEW METHOD) ---
-        print(f"INFO: Calculating commanded torques for {file_name} via feedforward control...")
+        # Columns B, C (indices 1, 2)
+        secs = data[:, 1]
+        nsecs = data[:, 2] * 1e-9
+        t = secs + nsecs
+        t = t - t[0]  # Offset by the first entry
 
-        # 1. Get desired orientation trajectory from quaternions
-        des_q_x, des_q_y, des_q_z, des_q_w = data[:, 21], data[:, 22], data[:, 23], data[:, 24]
-        des_roll, des_pitch, des_yaw = quaternion_to_euler(des_q_x, des_q_y, des_q_z, des_q_w)
+        # Columns D, E, F (indices 3, 4, 5)
+        x_curr = data[:, 3]
+        y_curr = data[:, 4]
+        z_curr = data[:, 5]
 
-        # 2. CRITICAL: Unwrap angles to handle 360-degree jumps before differentiating
-        des_roll_unwrapped = np.unwrap(des_roll)
-        des_pitch_unwrapped = np.unwrap(des_pitch)
-        des_yaw_unwrapped = np.unwrap(des_yaw)
+        # Columns G, H, I (indices 6, 7, 8)
+        x_dot_curr = data[:, 6]
+        y_dot_curr = data[:, 7]
+        z_dot_curr = data[:, 8]
+
+        # Columns J, K, L (indices 9, 10, 11)
+        x_ddot_curr = data[:, 9]
+        y_ddot_curr = data[:, 10]
+        z_ddot_curr = data[:, 11]
+
+        # Columns M, N, O (indices 12, 13, 14) - NO CONVERSION NEEDED!
+        roll_curr = data[:, 12]
+        pitch_curr = data[:, 13]
+        yaw_curr = data[:, 14]
+
+        # Columns P, Q, R (indices 15, 16, 17)
+        # Note: These are available but not used in the original script's state/action calculation
+        # roll_dot_curr = data[:, 15]
+        # pitch_dot_curr = data[:, 16]
+        # yaw_dot_curr = data[:, 17]
+
+        # Columns S, T, U (indices 18, 19, 20) - NO CALCULATION NEEDED!
+        tau_x = data[:, 18]
+        tau_y = data[:, 19]
+        tau_z = data[:, 20]
         
-        # Stack into a single array for easier processing
-        desired_euler_unwrapped = np.vstack([des_roll_unwrapped, des_pitch_unwrapped, des_yaw_unwrapped]).T
+        # Column V (index 21)
+        # collective_thrust = data[:, 21]
 
-        # 3. Differentiate angles wrt time to get desired angular velocity (omega_des)
-        # np.gradient is more robust than np.diff for this
-        desired_omega = np.gradient(desired_euler_unwrapped, t, axis=0)
-
-        # 4. Differentiate velocity wrt time to get desired angular acceleration (omega_dot_des)
-        desired_omega_dot = np.gradient(desired_omega, t, axis=0)
-
-        # 5. Get CURRENT angular velocity for the gyroscopic term
-        omega_curr = data[:, 11:14] # curangvelx, y, z
-
-        # 6. Apply Euler's equation as a feedforward controller
-        # tau_cmd = I * desired_omega_dot + omega_curr x (I * omega_curr)
-        I_omega_curr = (Inertia_Matrix @ omega_curr.T).T
-        I_desired_omega_dot = (Inertia_Matrix @ desired_omega_dot.T).T
-        
-        cross_product_term = np.cross(omega_curr, I_omega_curr)
-        
-        tau_calculated = I_desired_omega_dot + cross_product_term
-        
-        tau_x = tau_calculated[:, 0]
-        tau_y = tau_calculated[:, 1]
-        tau_z = tau_calculated[:, 2]
-
-        # Shifted torques for state representation
-        tau_x_prev, tau_y_prev, tau_z_prev = np.roll(tau_x, 1), np.roll(tau_y, 1), np.roll(tau_z, 1)
-        tau_x_prev[0], tau_y_prev[0], tau_z_prev[0] = 0, 0, 0
+        # Create previous-timestep versions of torques for the state vector
+        # Using np.roll is a clean way to shift the array
+        tau_x_prev = np.roll(tau_x, 1)
+        tau_x_prev[0] = 0  # Set the first element to 0 as there's no previous step
+        tau_y_prev = np.roll(tau_y, 1)
+        tau_y_prev[0] = 0
+        tau_z_prev = np.roll(tau_z, 1)
+        tau_z_prev[0] = 0
 
     except IndexError as e:
-        raise IndexError(f"Your CSV file seems to have fewer columns than expected: {e}")
+        raise IndexError(f"CSV file '{file_name}' seems to have fewer columns than expected: {e}")
     except ValueError as e:
-        raise ValueError(f"Data cannot be converted to float. Check for non-numeric values: {e}")
+        raise ValueError(f"Data in '{file_name}' cannot be converted to float. Check for non-numeric values: {e}")
 
     terminal = np.zeros(len(t), dtype='bool')
-    terminal[-1]=1
-    
+    terminal[-1] = 1
+
+    # State vector, faithfully replicating the structure from the original script
     states = np.array([x_curr, y_curr, z_curr,
                         x_dot_curr, y_dot_curr, z_dot_curr,
                         x_ddot_curr, y_ddot_curr, z_ddot_curr,
                         roll_curr, pitch_curr, yaw_curr,
                         tau_x_prev, tau_y_prev, tau_z_prev,])
 
+    # Action (residual H), faithfully replicating the original script's formula
+    # Note: As we discussed, this formula mixes rotational inputs (torques) with a linear model.
+    # We are preserving it to match what the training script expects.
     p_ddot = np.array([x_ddot_curr, y_ddot_curr, z_ddot_curr])
     tau = np.array([tau_x, tau_y, tau_z])
-    
-    # The 'actions' (residual H) will now be meaningful, as `tau` is our estimated input
     actions = tau - M * np.identity(tau.shape[0]) @ p_ddot
 
     return states, actions, terminal
 
 def prepare_data():
-    dataset_dir = 'dataset' # Change back to your main dataset directory if needed
+    dataset_dir = 'dataset' # IMPORTANT: Make sure this points to your folder of new CSVs
     file_names = get_file_names(dataset_dir)
     if not file_names:
         print(f"Error: No .csv files found in the '{dataset_dir}' directory.")
@@ -139,6 +124,7 @@ def prepare_data():
         states, actions, terminals = read_csv_file(nominal_mass, file_name)
         if states is None:
             continue
+        # Transpose states and actions to be (num_points, num_features)
         data['states'].append(states.T)
         data['actions'].append(actions.T)
         data['terminal'].append(terminals)
@@ -148,6 +134,7 @@ def prepare_data():
         print("Error: No data was successfully processed. Halting.")
         return
 
+    # Concatenate all trajectories into single large arrays
     for key in data.keys():
         data[key] = np.concatenate(data[key], axis=0)
     
